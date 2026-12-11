@@ -83,7 +83,7 @@
   .row.doing .t { text-decoration: line-through; color: var(--muted); }
   .main { padding: 10px 12px 10px 0; cursor: pointer; min-width: 0; }
   .main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .t { font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .t { font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
   .row.open .t { -webkit-line-clamp: unset; display: block; }
   .t .s { color: var(--star); margin-right: 3px; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 3px; font-size: 12px; color: var(--muted); align-items: center; }
@@ -94,6 +94,7 @@
   .tag.wait { background: var(--wait-bg); color: var(--wait); }
   .tag.prog { background: var(--accent-bg); color: var(--accent); }
   .tag.rep { background: var(--soft); color: var(--muted); }
+  .tag.pre { background: var(--accent-bg); color: var(--accent); }
 
   /* 펼친 상세 */
   .detail { grid-column: 2; padding: 0 14px 14px 0; }
@@ -151,7 +152,25 @@ const store = { get(k, d) { try { const v = localStorage.getItem('ws.' + k); ret
 let data = null;
 const opened = new Set();
 let filter = 'all', query = '';
-const DEFAULT_CLOSED = { later: true, done: true, dash: true };
+const DEFAULT_CLOSED = { month: true, later: true, dwait: true, todo: true, done: true, dash: true };
+const CAP = 8;                 // 펼친 묶음에서 처음 보이는 줄 수(나머지는 '더 보기')
+const showAll = new Set();
+// 2026-12-11 HR 요청으로 보이는 방식만 다시 묶음(서버·파일은 그대로): 지금 볼 것 → 정할 것 → 7일 → 나머지는 접음
+function regroup(groups) {
+  const mk = (key, name) => ({ key, name, items: [] });
+  const R = { now: mk('now', '오늘·밀린 일정'), decide: mk('decide', 'HR이 정할 것 (기한 임박·지남)'), week: mk('week', '7일 안 일정'),
+              month: mk('month', '30일 안'), later: mk('later', '그 뒤'), dwait: mk('dwait', '날짜 없이 기다리는 것'), todo: mk('todo', '날짜 없는 할 일') };
+  for (const g of groups) for (const it of g.items) {
+    const w = /대기/.test(it.status);
+    let k;
+    if (it.kind === 'todo') k = w ? 'dwait' : 'todo';
+    else if (g.key === 'over' || g.key === 'today') k = w ? 'decide' : 'now';
+    else if (g.key === 'week') k = w ? 'decide' : 'week';
+    else k = g.key === 'later' ? 'later' : 'month';
+    R[k].items.push(it);
+  }
+  return Object.values(R);
+}
 const isClosed = k => store.get('closed.' + k, !!DEFAULT_CLOSED[k]);
 
 // ---------- 불러오기 ----------
@@ -222,7 +241,10 @@ const match = it => {
   return true;
 };
 function rowHtml(it, gkey) {
-  const cls = ['row', LIVE ? '' : 'snap', gkey === 'over' ? 'over' : '', it.star ? 'star' : '', opened.has(it.id) ? 'open' : ''].filter(Boolean).join(' ');
+  const cls = ['row', LIVE ? '' : 'snap', gkey === 'now' ? 'over' : '', opened.has(it.id) ? 'open' : ''].filter(Boolean).join(' ');
+  const pm = it.title.match(/^\[([^\]]+)\]\s*(.*)$/);   // "[HR 결정] 제목" → 작은 꼬리표 + 제목
+  const ptag = pm ? `<span class="tag pre">${esc(pm[1])}</span>` : '';
+  const ttl = pm ? pm[2] : it.title;
   const due = it.kind === 'todo'
     ? (it.reg ? `<span>${esc(it.reg.slice(0, 5))} 등록</span>` : '')
     : `<span class="due ${it.diff < 0 ? 'over' : it.diff === 0 ? 'today' : ''}">${esc(it.when)}</span><span>${esc(it.dateLabel)}</span>`;
@@ -230,7 +252,7 @@ function rowHtml(it, gkey) {
   const rep = it.rule ? `<span class="tag rep">${esc(it.rule)}</span>` : '';
   let h = `<li class="${cls}" data-id="${esc(it.id)}">`;
   h += LIVE ? `<button class="chk" data-act="done" aria-label="진행완료: ${esc(it.title)}" title="진행완료"><i></i></button>` : '<span></span>';
-  h += `<div class="main" data-act="toggle" role="button" tabindex="0" aria-expanded="${opened.has(it.id)}"><div class="t">${it.star ? '<span class="s">★</span>' : ''}${esc(it.title)}</div><div class="meta">${due}${tag}${rep}</div></div>`;
+  h += `<div class="main" data-act="toggle" role="button" tabindex="0" aria-expanded="${opened.has(it.id)}"><div class="t">${esc(ttl)}</div><div class="meta">${due}${ptag}${tag}${rep}</div></div>`;
   if (opened.has(it.id)) {
     const rows = [];
     if (it.rest) rows.push(['할 일', rich(it.rest)]);
@@ -252,19 +274,20 @@ function groupHtml(key, name, inner, count, extraCls) {
   return `<section class="grp" id="g-${key}"><button class="gh ${extraCls || ''}" data-act="fold" data-key="${key}" aria-expanded="${!closed}"><span class="nm">${esc(name)}</span><span class="ct">${count}</span><span class="chev">▾</span></button>${closed ? '' : inner}</section>`;
 }
 function render() {
-  const G = Object.fromEntries(data.groups.map(g => [g.key, g]));
-  const all = data.groups.flatMap(g => g.items);
+  const groups = regroup(data.groups);
+  const G = Object.fromEntries(groups.map(g => [g.key, g]));
+  const all = groups.flatMap(g => g.items);
   const cnt = k => (G[k] ? G[k].items.length : 0);
   let h = '';
 
   // 요약 숫자(누르면 그 묶음으로)
-  const stats = [['over', '기한 지남'], ['today', '오늘'], ['week', '7일 안'], ['todo', '날짜 없음']];
-  h += '<div class="stats">' + stats.map(([k, n]) => `<div class="stat ${k} ${cnt(k) ? '' : 'zero'}" data-act="jump" data-key="${k}"><b>${cnt(k)}</b><span>${n}</span></div>`).join('') + '</div>';
+  const stats = [['now', '오늘·밀린 일정', 'over'], ['decide', 'HR이 정할 것', 'today'], ['week', '7일 안', ''], ['todo', '날짜 없음', '']];
+  h += '<div class="stats">' + stats.map(([k, n, c]) => { const v = k === 'todo' ? cnt('todo') + cnt('dwait') : cnt(k); return `<div class="stat ${c} ${v ? '' : 'zero'}" data-act="jump" data-key="${k === 'todo' ? 'dwait' : k}"><b>${v}</b><span>${n}</span></div>`; }).join('') + '</div>';
 
   // 검색·필터
-  const fc = { all: all.length, star: all.filter(x => x.star).length, wait: all.filter(x => /대기/.test(x.status)).length, prog: all.filter(x => /진행/.test(x.status)).length };
+  const fc = { all: all.length, wait: all.filter(x => /대기/.test(x.status)).length, prog: all.filter(x => /진행/.test(x.status)).length };
   h += `<div class="tools"><input class="search" id="q" type="search" placeholder="검색 (제목·메모·출처)" value="${esc(query)}" autocomplete="off"><div class="chips">`
-     + [['all', '전체'], ['star', '★ 중요'], ['wait', '대기'], ['prog', '진행']].map(([k, n]) => `<button class="chip" data-act="filter" data-key="${k}" aria-pressed="${filter === k}">${n} ${fc[k]}</button>`).join('')
+     + [['all', '전체'], ['wait', '대기'], ['prog', '진행']].map(([k, n]) => `<button class="chip" data-act="filter" data-key="${k}" aria-pressed="${filter === k}">${n} ${fc[k]}</button>`).join('')
      + '</div></div>';
 
   if (!LIVE) h += `<div class="note">09:00에 만든 보기예요. <b>진행완료 표시</b>는 회사 PC(원격 포함)에서 <a href="${PC_URL}">업무스케줄 화면</a>을 열어 주세요.</div>`;
@@ -272,13 +295,15 @@ function render() {
   if (data.newFiles && data.newFiles.length) h += `<div class="warn"><b>새 자료 ${data.newFiles.length}건</b>(아직 일정 등록 전): ${data.newFiles.map(esc).join(', ')}</div>`;
 
   let shown = 0;
-  for (const g of data.groups) {
+  for (const g of groups) {
     const xs = g.items.filter(match);
-    if (!xs.length && (filter !== 'all' || query || g.key === 'later')) continue;
+    if (!xs.length && (filter !== 'all' || query || g.key !== 'now')) continue;
     shown += xs.length;
-    const inner = xs.length ? `<ul class="list">${xs.map(it => rowHtml(it, g.key)).join('')}</ul>`
-                            : `<ul class="list"><li class="empty">${g.key === 'over' ? '지난 일 없음' : g.key === 'today' ? '오늘 할 일 없음' : '없음'}</li></ul>`;
-    h += groupHtml(g.key, g.name, inner, xs.length, g.key);
+    const capped = !query && filter === 'all' && !showAll.has(g.key) && xs.length > CAP;
+    const vis = capped ? xs.slice(0, CAP) : xs;
+    let inner = vis.length ? `<ul class="list">${vis.map(it => rowHtml(it, g.key)).join('')}${capped ? `<li class="empty"><button class="linkbtn" data-act="more" data-key="${g.key}">나머지 ${xs.length - CAP}건 더 보기 ▾</button></li>` : ''}</ul>`
+                           : `<ul class="list"><li class="empty">${g.key === 'now' ? '오늘·밀린 일정 없음' : '없음'}</li></ul>`;
+    h += groupHtml(g.key, g.name, inner, xs.length, g.key === 'now' ? 'over' : g.key === 'decide' ? 'today' : '');
   }
   if (!shown && (filter !== 'all' || query)) h += '<p class="empty">찾는 항목이 없어요.</p>';
 
@@ -311,21 +336,27 @@ function toast(msg, btnText, onBtn) {
 async function api(url, body) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Schedule': '1' }, body: JSON.stringify(body) });
   let j = {}; try { j = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error(j.error || ('오류 ' + res.status));
+  if (!res.ok) { const err = new Error(j.error || ('오류 ' + res.status)); err.data = j; throw err; }
   return j;
 }
-async function doDone(id) {
+async function doDone(id, early) {
   const li = document.querySelector(`li.row[data-id="${CSS.escape(id)}"]`);
   if (!li || li.classList.contains('doing')) return;
   li.classList.add('doing');
   try {
-    const r = await api('/api/done', { id });
+    const r = await api('/api/done', early ? { id, early: true } : { id });
     await wait(250); li.classList.add('gone'); await wait(250);
     opened.delete(id);
     await loadLive(true);
     toast(`완료: ${r.title}`, '되돌리기', () => doUndo(r.logId));
   } catch (e) {
     li.classList.remove('doing');
+    // 반복 업무의 다음 회차(오늘 뒤)를 누르면 서버가 한 번 확인을 요청한다(2026-11-29)
+    if (e.data && e.data.needConfirm && !early) {
+      if (window.confirm(e.data.error)) return doDone(id, true);
+      toast('그대로 두었어요.');
+      return;
+    }
     toast(e.message);
     loadLive(true);
   }
@@ -343,6 +374,7 @@ document.addEventListener('click', e => {
   else if (act === 'done' && li) { e.preventDefault(); doDone(li.dataset.id); }
   else if (act === 'undo') doUndo(el.dataset.log);
   else if (act === 'fold') { const k = el.dataset.key; store.set('closed.' + k, !isClosed(k)); render(); }
+  else if (act === 'more') { showAll.add(el.dataset.key); render(); }
   else if (act === 'filter') { filter = el.dataset.key; render(); }
   else if (act === 'jump') {
     const k = el.dataset.key;
