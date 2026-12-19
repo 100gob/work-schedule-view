@@ -35,7 +35,7 @@
 </main>
 <script>
 (function () {
-  var KEY = 'pnl_view_k1';
+  var KEY = 'pnl_view_k1';   // 2026-12-19: 비밀번호마다 자기 파일(s/<번호>.json) — 본사 = 전 매장, 매장 = 그 매장만
   var $ = function (id) { return document.getElementById(id); };
   function say(t, bad) { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; }
   function b64(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
@@ -45,10 +45,26 @@
   function save(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { } }
   function forget() { try { localStorage.removeItem(KEY); } catch (e) { } }
 
-  async function getDoc() {
-    var r = await fetch('data.json?t=' + Date.now(), { cache: 'no-store' });
+  async function getJson(u) {
+    var r = await fetch(u + (u.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), { cache: 'no-store' });
+    if (r.status === 404) return null;
     if (!r.ok) throw new Error('자료 파일을 받지 못했습니다(' + r.status + ').');
     return r.json();
+  }
+  async function getDoc() {
+    var d = await getJson('site.json');
+    if (!d) d = await getJson('data.json');
+    if (!d) throw new Error('자료 파일이 없습니다.');
+    return d;
+  }
+  async function idOf(raw) {
+    var h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('pnl-site-id:' + tob64(raw)));
+    return Array.prototype.map.call(new Uint8Array(h), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('').slice(0, 32);
+  }
+  async function openWith(raw) {
+    var box = await getJson('s/' + (await idOf(raw)) + '.json');
+    if (!box) throw new Error('no file');
+    return unseal(raw, box);
   }
   async function derive(pass, doc) {
     var base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveBits']);
@@ -69,7 +85,7 @@
     var saved = readSaved();
     if (saved && saved.salt === doc.salt) {
       say('여는 중…');
-      try { show(await unseal(b64(saved.k), doc)); return; } catch (e) { forget(); }
+      try { show(await openWith(b64(saved.k))); return; } catch (e) { forget(); }
     }
     say('받은 비밀번호를 넣어 주세요.');
     $('f').hidden = false; $('pw').focus();
@@ -81,7 +97,7 @@
     $('go').disabled = true; say('확인하는 중… (몇 초 걸립니다)');
     try {
       var raw = await derive(pass, doc);
-      var html = await unseal(raw, doc);
+      var html = await openWith(raw);
       if ($('rem').checked) save({ salt: doc.salt, k: tob64(raw) });
       show(html);
     } catch (e) {
